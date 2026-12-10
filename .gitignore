@@ -1,0 +1,18 @@
+# environments
+.venv/
+__pycache__/
+*.egg-info/
+.ipynb_checkpoints/
+.pytest_cache/
+
+# full raw API dumps stay local; the parsed parquet snapshots are committed
+data/raw/*.jsonl.gz
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# scheduled scrape logs
+logs/
