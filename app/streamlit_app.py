@@ -133,7 +133,9 @@ with tab_picks:
 
 # ---------------------------------------------------------------- detail
 with tab_detail:
-    labels = {f"#{r.rank} · {r.car} {r.variant} · {inr(r.price)}": idx for idx, r in picks.iterrows()}
+    # r["rank"], not r.rank: attribute access hits pandas' Series.rank method.
+    labels = {f"#{r['rank']} · {r['car']} {r['variant']} · {inr(r['price'])}": idx
+              for idx, r in picks.iterrows()}
     choice = st.selectbox("Pick a car", list(labels))
     car = picks.loc[labels[choice]]
 
