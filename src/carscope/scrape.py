@@ -6,6 +6,14 @@ Usage:
 
 One request per page, a delay between requests, retries with backoff, and only
 public listing fields are kept (no registration numbers, no staff names or phones).
+
+Each snapshot also gets a manifest (`<city>_<date>.manifest.json`) saying which
+brands were scraped completely. Delisting analysis treats a car that vanished as
+sold, so a brand whose requests failed that day must be left out, not read as
+"every car of this brand sold".
+
+Exit codes: 0 all brands complete, 2 saved but some brands incomplete,
+1 nothing saved (no listings at all, e.g. network down).
 """
 
 from __future__ import annotations
@@ -15,7 +23,9 @@ import gzip
 import json
 import logging
 import time
-from datetime import date
+import sys
+from datetime import date, datetime
+from pathlib import Path
 
 import pandas as pd
 import requests
@@ -86,53 +96,86 @@ def _post(session: requests.Session, url: str, payload: dict) -> dict | None:
     return None
 
 
+# How a brand's scrape ended. Only "complete" means every listing was seen.
+COMPLETE, ERROR, TRUNCATED = "complete", "error", "truncated"
+
+
 def scrape_brand(session: requests.Session, city: str, city_id: str | None, brand: str,
                  max_pages: int = config.MAX_PAGES_PER_BRAND,
-                 delay: float = config.REQUEST_DELAY_S) -> tuple[list[dict], str | None]:
-    """Return (raw API records, resolved city id) for one brand in one city."""
+                 delay: float = config.REQUEST_DELAY_S) -> tuple[list[dict], str | None, str]:
+    """Return (raw API records, resolved city id, status) for one brand in one city.
+
+    status is COMPLETE when the API ran out of results, ERROR when a request
+    failed (records may be partial) and TRUNCATED when max_pages was hit first.
+    """
     url = config.API_URL.format(brand=brand, city=city)
     records: list[dict] = []
     search_after = None
     for _ in range(max_pages):
         data = _post(session, url, build_payload(brand, city_id, search_after=search_after))
         if not data:
-            break
+            return records, city_id, ERROR
         city_id = city_id or (str(data["cityId"]) if data.get("cityId") else None)
         cars = data.get("content") or []
         if not cars:
-            break
+            return records, city_id, COMPLETE
         records.extend(cars)
         search_after = [cars[-1]["score"], cars[-1]["appointmentId"]]
         time.sleep(delay)
-    return records, city_id
+    return records, city_id, TRUNCATED
 
 
 def scrape_city(city: str, brands: list[str] | None = None,
                 max_pages: int = config.MAX_PAGES_PER_BRAND,
-                delay: float = config.REQUEST_DELAY_S) -> tuple[pd.DataFrame, list[dict]]:
+                delay: float = config.REQUEST_DELAY_S) -> tuple[pd.DataFrame, list[dict], dict]:
+    """Return (parsed listings, raw records, manifest)."""
     brands = brands or config.BRANDS
     city_id = config.CITY_IDS.get(city)
     scraped_at = date.today().isoformat()
+    started = datetime.now().isoformat(timespec="seconds")
     session = requests.Session()
     raw: list[dict] = []
+    brand_status: dict[str, dict] = {}
     for brand in brands:
-        records, city_id = scrape_brand(session, city, city_id, brand, max_pages, delay)
-        log.info("%s / %s: %d listings", city, brand, len(records))
+        records, city_id, status = scrape_brand(session, city, city_id, brand, max_pages, delay)
+        log.info("%s / %s: %d listings (%s)", city, brand, len(records), status)
+        brand_status[brand] = {"listings": len(records), "status": status}
         raw.extend(records)
     rows = [parse_listing(car, city, scraped_at) for car in raw]
-    df = pd.DataFrame(rows).drop_duplicates(subset="appointment_id")
-    return df, raw
+    df = pd.DataFrame(rows)
+    if not df.empty:
+        df = df.drop_duplicates(subset="appointment_id")
+    manifest = {
+        "city": city,
+        "scraped_at": scraped_at,
+        "started": started,
+        "finished": datetime.now().isoformat(timespec="seconds"),
+        "listings": len(df),
+        "brands": brand_status,
+        "complete_brands": sorted(b for b, v in brand_status.items() if v["status"] == COMPLETE),
+        "all_complete": all(v["status"] == COMPLETE for v in brand_status.values()),
+    }
+    return df, raw, manifest
 
 
-def save_snapshot(city: str, df: pd.DataFrame, raw: list[dict]) -> None:
-    config.DATA_RAW.mkdir(parents=True, exist_ok=True)
-    stamp = df["scraped_at"].iloc[0] if len(df) else date.today().isoformat()
-    df.to_parquet(config.DATA_RAW / f"{city}_{stamp}.parquet", index=False)
+def save_snapshot(city: str, df: pd.DataFrame, raw: list[dict], manifest: dict,
+                  out_dir: Path | None = None) -> Path:
+    """Write parquet, raw JSONL and manifest. Refuses an empty snapshot, which
+    would otherwise become the "latest" one and break the pipeline."""
+    if df.empty:
+        raise ValueError(f"No listings scraped for {city}; not saving an empty snapshot.")
+    out_dir = Path(out_dir or config.DATA_RAW)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    stamp = manifest["scraped_at"]
+    path = out_dir / f"{city}_{stamp}.parquet"
+    df.to_parquet(path, index=False)
     # Keep the untouched API records too, so parsing can be redone later.
     keep = [{k: v for k, v in car.items() if k not in ("maskedRegNum",)} for car in raw]
-    with gzip.open(config.DATA_RAW / f"{city}_{stamp}.jsonl.gz", "wt", encoding="utf-8") as f:
+    with gzip.open(out_dir / f"{city}_{stamp}.jsonl.gz", "wt", encoding="utf-8") as f:
         for car in keep:
             f.write(json.dumps(car) + "\n")
+    (out_dir / f"{city}_{stamp}.manifest.json").write_text(json.dumps(manifest, indent=2))
+    return path
 
 
 def load_raw(cities: list[str] | None = None, latest_only: bool = True) -> pd.DataFrame:
@@ -153,20 +196,34 @@ def load_raw(cities: list[str] | None = None, latest_only: bool = True) -> pd.Da
     return pd.concat(frames, ignore_index=True)
 
 
-def main(argv: list[str] | None = None) -> None:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--cities", nargs="+", default=["hyderabad"], help="city slugs, e.g. hyderabad bangalore")
     parser.add_argument("--brands", nargs="+", default=None)
     parser.add_argument("--max-pages", type=int, default=config.MAX_PAGES_PER_BRAND)
     parser.add_argument("--delay", type=float, default=config.REQUEST_DELAY_S)
+    parser.add_argument("--out-dir", type=Path, default=None,
+                        help="where to save snapshots (default data/raw); use for test runs")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
 
+    code = 0
     for city in args.cities:
-        df, raw = scrape_city(city, args.brands, args.max_pages, args.delay)
-        save_snapshot(city, df, raw)
-        log.info("Saved %d listings for %s", len(df), city)
+        df, raw, manifest = scrape_city(city, args.brands, args.max_pages, args.delay)
+        if df.empty:
+            log.error("%s: no listings at all, nothing saved (network or API down?)", city)
+            code = 1
+            continue
+        path = save_snapshot(city, df, raw, manifest, args.out_dir)
+        incomplete = sorted(set(manifest["brands"]) - set(manifest["complete_brands"]))
+        log.info("Saved %d listings for %s to %s", len(df), city, path)
+        if incomplete:
+            log.warning("%s: incomplete brands %s; leave them out of delisting analysis",
+                        city, incomplete)
+            if code == 0:
+                code = 2
+    return code
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

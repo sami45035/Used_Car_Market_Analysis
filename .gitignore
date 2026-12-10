@@ -13,3 +13,6 @@ data/raw/*.jsonl.gz
 Thumbs.db
 .vscode/
 .idea/
+
+# scheduled scrape logs
+logs/

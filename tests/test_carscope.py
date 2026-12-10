@@ -157,3 +157,38 @@ def test_conformal_margin_brings_coverage_to_target():
     assert 78 <= cov <= 83
     assert (widened["fair_p10"] <= widened["fair_p50"]).all()
     assert (widened["fair_p50"] <= widened["fair_p90"]).all()
+
+
+def _fake_post(pages):
+    """Stand-in for scrape._post that serves the given pages in order."""
+    it = iter(pages)
+    return lambda session, url, payload: next(it)
+
+
+def _page(start, n):
+    return {"cityId": "3686", "content": [{"score": 1.0, "appointmentId": start + i} for i in range(n)]}
+
+
+def test_scrape_brand_status(monkeypatch):
+    from carscope import scrape
+    monkeypatch.setattr(scrape.time, "sleep", lambda s: None)
+
+    monkeypatch.setattr(scrape, "_post", _fake_post([_page(0, 20), _page(20, 5), {"content": []}]))
+    recs, city_id, status = scrape.scrape_brand(None, "hyderabad", None, "maruti", max_pages=10)
+    assert (len(recs), city_id, status) == (25, "3686", scrape.COMPLETE)
+
+    # A failed request part-way must not be reported as complete.
+    monkeypatch.setattr(scrape, "_post", _fake_post([_page(0, 20), None]))
+    recs, _, status = scrape.scrape_brand(None, "hyderabad", "3686", "maruti", max_pages=10)
+    assert (len(recs), status) == (20, scrape.ERROR)
+
+    monkeypatch.setattr(scrape, "_post", _fake_post([_page(0, 20), _page(20, 20)]))
+    _, _, status = scrape.scrape_brand(None, "hyderabad", "3686", "maruti", max_pages=2)
+    assert status == scrape.TRUNCATED
+
+
+def test_empty_snapshot_is_not_saved(tmp_path):
+    from carscope.scrape import save_snapshot
+    with pytest.raises(ValueError):
+        save_snapshot("hyderabad", pd.DataFrame(), [], {"scraped_at": "2026-12-11"}, tmp_path)
+    assert not list(tmp_path.iterdir())
