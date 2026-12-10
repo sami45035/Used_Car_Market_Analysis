@@ -1,0 +1,3 @@
+# For hosting the app (e.g. Streamlit Community Cloud): installs carscope and its
+# dependencies from pyproject.toml.
+.

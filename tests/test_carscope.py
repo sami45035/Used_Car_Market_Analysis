@@ -249,3 +249,17 @@ def test_unseen_categories_do_not_crash():
     assert pm.predict(new)["fair_p50"].gt(0).all()
     drivers = price_drivers(pm, new.iloc[[0]])
     assert len(drivers) > 0 and drivers["effect_pct"].notna().all()
+
+
+def test_possible_relists_pairs_same_car_only():
+    from carscope.clean import possible_relists
+    base = dict(brand="Maruti", model="SWIFT", variant="VXI", year=2021, fuel_type="Petrol",
+                transmission="Manual", ownership=1, color="White", price=550_000)
+    df = pd.DataFrame([
+        {**base, "appointment_id": "1", "km_driven": 52_086},
+        {**base, "appointment_id": "2", "km_driven": 51_245},   # same car, relisted
+        {**base, "appointment_id": "3", "km_driven": 80_000},   # same spec, different car
+        {**base, "appointment_id": "4", "km_driven": 52_000, "color": "Red"},
+    ])
+    pairs = possible_relists(df)
+    assert pairs[["appointment_id_a", "appointment_id_b"]].values.tolist() == [["1", "2"]]
