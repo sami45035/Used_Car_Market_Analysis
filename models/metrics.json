@@ -1,0 +1,43 @@
+{
+  "rows": 2237,
+  "cities": [
+    "Hyderabad"
+  ],
+  "data_as_of": "2026-12-10",
+  "cleaning": {
+    "input_rows": 2241,
+    "missing_required": 0,
+    "duplicates": 0,
+    "price_below_min": 0,
+    "km_above_max": 3,
+    "km_per_year_above_max": 4,
+    "output_rows": 2237
+  },
+  "cv_random": {
+    "ridge": {
+      "mae_inr": 79709.02217254795,
+      "median_ae_inr": 50400.29205615679,
+      "mape_pct": 12.232394968031707
+    },
+    "lightgbm": {
+      "mae_inr": 83681.20951016137,
+      "median_ae_inr": 50425.34510642511,
+      "mape_pct": 12.701943642652175
+    }
+  },
+  "cv_unseen_model": {
+    "ridge": {
+      "mae_inr": 151370.3546827108,
+      "median_ae_inr": 95196.11217433214,
+      "mape_pct": 22.764732218163946
+    },
+    "lightgbm": {
+      "mae_inr": 149041.30951302956,
+      "median_ae_inr": 98339.75390291697,
+      "mape_pct": 23.685975920213895
+    }
+  },
+  "p10_p90_coverage_raw_pct": 65.66830576665177,
+  "conformal_margin_log": 0.048397711184236414,
+  "p10_p90_coverage_pct": 80.06258381761288
+}

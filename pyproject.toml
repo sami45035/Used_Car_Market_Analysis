@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "carscope"
+version = "0.1.0"
+description = "Find the best-value used car listings in a city and explain why."
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=2.2",
+    "pandas>=3.1",
+    "pyarrow>=26.0",
+    "scikit-learn>=1.10",
+    "lightgbm>=4.7",
+    "joblib>=1.6",
+    "requests>=2.34",
+    "plotly>=7.2",
+    "streamlit>=1.68",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=9.2"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
