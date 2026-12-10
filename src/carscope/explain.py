@@ -8,10 +8,27 @@ import pandas as pd
 from .model import FEATURES, PriceModel
 
 FEATURE_LABELS = {
-    "brand": "Brand", "model": "Model", "fuel_type": "Fuel", "transmission": "Transmission",
-    "body_type": "Body type", "city": "City", "car_age": "Age", "km_driven": "Km driven",
-    "km_per_year": "Km per year", "ownership": "Owners",
+    "brand": "Brand", "model": "Model", "variant": "Variant", "fuel_type": "Fuel",
+    "transmission": "Transmission", "body_type": "Body type", "city": "City",
+    "seller_type": "Seller", "car_age": "Age", "km_driven": "Km driven",
+    "km_per_year": "Km per year", "ownership": "Owners", "n_features": "Listed features",
+    "seats": "Seats",
 }
+SELLER_LABELS = {"c2c": "Private seller", "CARS24_OWNED": "Cars24-owned"}
+
+
+def _shown(feature: str, value) -> str:
+    if pd.isna(value):
+        return "unknown"
+    if feature in ("km_driven", "km_per_year"):
+        return f"{int(value):,} km"
+    if feature == "car_age":
+        return f"{int(value)} yrs"
+    if feature in ("n_features", "seats", "ownership"):
+        return f"{int(value)}"
+    if feature == "seller_type":
+        return SELLER_LABELS.get(str(value), str(value))
+    return str(value)
 
 
 def inr(x: float) -> str:
@@ -27,20 +44,13 @@ def inr(x: float) -> str:
 
 
 def price_drivers(model: PriceModel, car: pd.DataFrame) -> pd.DataFrame:
-    """SHAP drivers of one car's fair price, as % effects, biggest first."""
+    """What drives one car's fair price, as % effects vs an average listing, biggest first."""
     contrib = model.explain(car).iloc[0]
     rows = []
     for f in FEATURES:
-        value = car.iloc[0][f]
-        if f in ("km_driven", "km_per_year"):
-            shown = f"{int(value):,} km"
-        elif f == "car_age":
-            shown = f"{int(value)} yrs"
-        else:
-            shown = str(value)
         rows.append({
             "feature": FEATURE_LABELS[f],
-            "value": shown,
+            "value": _shown(f, car.iloc[0][f]),
             "effect_pct": (np.exp(contrib[f]) - 1) * 100,
         })
     out = pd.DataFrame(rows)

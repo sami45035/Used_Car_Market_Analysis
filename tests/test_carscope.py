@@ -139,24 +139,34 @@ def test_inr(value, expected):
     assert inr(value) == expected
 
 
-def test_conformal_margin_brings_coverage_to_target():
-    from carscope.model import apply_margin, conformal_margin, interval_coverage
+def test_groupwise_calibration_fixes_lopsided_ranges():
+    from carscope.model import Calibration, interval_coverage
 
     rng = np.random.default_rng(7)
-    n = 2_000
-    p50 = rng.uniform(300_000, 1_500_000, n)
-    # Bands far too narrow for the real noise: only a small share of prices fall inside.
-    fair = pd.DataFrame({"fair_p10": p50 * 0.97, "fair_p50": p50, "fair_p90": p50 * 1.03})
-    price = pd.Series(p50 * np.exp(rng.normal(0, 0.15, n)))
+    n = 3_000
+    p50 = rng.choice([200_000.0, 1_000_000.0], n)          # Budget and Premium tiers
+    # Model pulled toward the average: budget cars really cheaper, premium dearer.
+    bias = np.where(p50 < 500_000, -0.10, 0.10)
+    price = pd.Series(p50 * np.exp(bias + rng.normal(0, 0.10, n)))
+    fair = pd.DataFrame({"fair_p10": p50 * 0.9, "fair_p50": p50, "fair_p90": p50 * 1.1})
+    df = pd.DataFrame({"price": price, "model": "SWIFT"})
 
-    assert interval_coverage(pd.DataFrame({"price": price}), fair) < 30
-    margin = conformal_margin(price, fair)
-    assert margin > 0
-    widened = apply_margin(fair, margin)
-    cov = interval_coverage(pd.DataFrame({"price": price}), widened)
-    assert 78 <= cov <= 83
-    assert (widened["fair_p10"] <= widened["fair_p50"]).all()
-    assert (widened["fair_p50"] <= widened["fair_p90"]).all()
+    cal = Calibration.fit(df, fair, {"SWIFT": n})
+    out = cal.apply(df, fair)
+    assert 78 <= interval_coverage(df, out) <= 83
+    for tier in (200_000.0, 1_000_000.0):
+        m = p50 == tier
+        below = (price[m] < out["fair_p10"][m]).mean() * 100
+        above = (price[m] > out["fair_p90"][m]).mean() * 100
+        assert 8 <= below <= 12 and 8 <= above <= 12, (tier, below, above)
+    assert (out["fair_p10"] <= out["fair_p50"]).all() and (out["fair_p50"] <= out["fair_p90"]).all()
+
+
+def test_rare_models_get_their_own_group():
+    from carscope.model import calibration_groups
+    df = pd.DataFrame({"model": ["SWIFT", "ODDBALL", "NEVERSEEN"]})
+    g = calibration_groups(df, pd.Series([500_000.0, 500_000.0, 2_000_000.0]), {"SWIFT": 50, "ODDBALL": 2})
+    assert g.tolist() == ["Mid-Range", "Rare model", "Rare model"]
 
 
 def _fake_post(pages):
@@ -192,3 +202,50 @@ def test_empty_snapshot_is_not_saved(tmp_path):
     with pytest.raises(ValueError):
         save_snapshot("hyderabad", pd.DataFrame(), [], {"scraped_at": "2026-12-11"}, tmp_path)
     assert not list(tmp_path.iterdir())
+
+
+# ------------------------------------------------------------------ fair-price model
+def model_listings(n=300, seed=1):
+    """Listings whose price follows a known rule, with every field the model reads."""
+    rng = np.random.default_rng(seed)
+    df = make_listings(n, seed)
+    df["variant"] = rng.choice(["VXI", "ZXI PLUS", "VXI AMT", "SX (O) 1.5"], n)
+    df["seller_type"] = rng.choice(["c2c", "CARS24_OWNED"], n)
+    df["n_features"] = rng.integers(5, 40, n)
+    df["seats"] = rng.choice([5.0, 7.0, np.nan], n)
+    log_price = (13.4 + 0.4 * (df["model"] == "CRETA") - 0.08 * df["car_age"]
+                 + 0.01 * df["n_features"] + rng.normal(0, 0.05, n))
+    df["price"] = np.exp(log_price).round(-3).astype(int)
+    return df
+
+
+def test_fair_price_model_ranges_and_exact_explanations():
+    from carscope.model import FEATURES, train_final
+
+    df = model_listings()
+    pm = train_final(df.iloc[:250])
+    test = df.iloc[250:]
+    fair = pm.predict(test)
+    assert (fair["fair_p10"] <= fair["fair_p50"]).all() and (fair["fair_p50"] <= fair["fair_p90"]).all()
+    # learned the rule: well under 10% error on clean synthetic data
+    assert (np.abs(fair["fair_p50"] / test["price"] - 1)).mean() < 0.10
+
+    contrib = pm.explain(test)
+    assert list(contrib.columns) == FEATURES + ["base"]
+    mid_log = pm.estimator.component_logs(test)["blend"]
+    np.testing.assert_allclose(contrib.sum(axis=1), mid_log, atol=1e-6)
+    # newer cars should be credited a higher price through age
+    young, old = test["car_age"].idxmin(), test["car_age"].idxmax()
+    assert contrib.loc[young, "car_age"] > contrib.loc[old, "car_age"]
+
+
+def test_unseen_categories_do_not_crash():
+    from carscope.explain import price_drivers
+    from carscope.model import train_final
+
+    df = model_listings()
+    pm = train_final(df)
+    new = df.iloc[:2].assign(model="BRAND NEW MODEL", variant="XYZ 9.9", brand="Tesla")
+    assert pm.predict(new)["fair_p50"].gt(0).all()
+    drivers = price_drivers(pm, new.iloc[[0]])
+    assert len(drivers) > 0 and drivers["effect_pct"].notna().all()

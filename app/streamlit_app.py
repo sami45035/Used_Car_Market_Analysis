@@ -86,7 +86,7 @@ picks, segment = recommend(df, prefs, weights, top_n=top_n)
 # ---------------------------------------------------------------- header
 st.title("🚗 CarScope")
 st.markdown("**Best-value used cars for your needs, and why each one beats the rest of your segment.**")
-cv = model.metrics.get("cv_random", {}).get("lightgbm", {})
+cv = model.metrics.get("cv_random", {}).get("blend", {})
 st.caption(
     f"{len(df):,} Cars24 listings across {len(cities)} cities · data as of {model.data_as_of} · "
     f"fair-price model error ≈ {cv.get('mape_pct', float('nan')):.1f}% (5-fold CV)"
@@ -161,9 +161,14 @@ with tab_detail:
         fig = go.Figure(go.Bar(
             x=drivers["effect_pct"], y=drivers["label"], orientation="h",
             marker_color=["#1a7f37" if v > 0 else "#c0392b" for v in drivers["effect_pct"]],
-            text=[f"{v:+.0f}%" for v in drivers["effect_pct"]], textposition="outside"))
-        fig.update_layout(height=340, margin=dict(l=0, r=30, t=10, b=0),
-                          yaxis=dict(autorange="reversed"), xaxis_title="Effect on fair price (%)")
+            text=[f"{v:+.0f}%" for v in drivers["effect_pct"]], textposition="outside",
+            cliponaxis=False))
+        # Pad the axis so "outside" labels fit on both sides instead of being clipped.
+        lo, hi = min(drivers["effect_pct"].min(), 0), max(drivers["effect_pct"].max(), 0)
+        pad = 0.25 * (hi - lo or 1)
+        fig.update_layout(height=340, margin=dict(l=0, r=40, t=10, b=0),
+                          yaxis=dict(autorange="reversed"), xaxis_title="Effect on fair price (%)",
+                          xaxis_range=[lo - pad if lo < 0 else 0, hi + pad])
         st.plotly_chart(fig, use_container_width=True)
     with right:
         st.markdown(f"**Against the {len(segment) - 1} other matching cars**")
@@ -236,9 +241,15 @@ with tab_market:
 with tab_how:
     m = model.metrics
     st.markdown(f"""
-**1. Fair price.** A LightGBM model learns what a listing *should* cost from brand, model, fuel,
-transmission, body type, city, age, km driven, km per year and owner count. It is trained on
-log(price) and gives three numbers per car: a low (P10), middle (P50) and high (P90) fair price.
+**1. Fair price.** Two models learn what a listing *should* cost from brand, model, variant, fuel,
+transmission, body type, seller, age, km driven, km per year, owner count, seats and number of listed
+features, and their predictions are averaged: a ridge regression, which lets a rare trim borrow from
+every car sharing its variant words ("VXI", "AMT", "1.2"...), and LightGBM, which captures non-linear
+depreciation. Both are trained on log(price). Each car gets three numbers: a low (P10), middle (P50)
+and high (P90) fair price. The range width comes from LightGBM quantile models and is then calibrated
+(conformal prediction) separately for each price tier and for rare car models, so that in every group
+about 10% of asking prices fall below P10 and 10% above P90. Without this, the model's pull toward the
+average price labelled cheap cars "Great deal" and expensive ones "Overpriced" far too often.
 
 **2. No car prices itself.** Each listing's fair price comes from a model trained on the *other*
 listings (5-fold out-of-fold predictions), so a car's own asking price never leaks into its estimate.
@@ -256,7 +267,16 @@ plus mileage, age and owners compared with the other cars that match your filter
     st.dataframe(pd.DataFrame(rows), hide_index=True)
     st.markdown(f"""
 P10–P90 range contains the asking price for **{m.get('p10_p90_coverage_pct', float('nan')):.0f}%** of listings
-(ideal ≈ 80%).
+(ideal ≈ 80%), checked on listings the calibration did not see:
+""")
+    cal = m.get("calibration", {}).get("by_group", {})
+    if cal:
+        st.dataframe(pd.DataFrame([
+            {"Group": g, "Listings": r["n"], "Inside P10–P90": f"{r['inside_pct']:.0f}%",
+             "Below P10 (target 10%)": f"{r['below_p10_pct']:.0f}%",
+             "Above P90 (target 10%)": f"{r['above_p90_pct']:.0f}%"}
+            for g, r in cal.items()]), hide_index=True)
+    st.markdown("""
 
 **Limitations.** These are asking prices, not sale prices. Each snapshot only shows cars listed that day.
 Only Cars24 stock is covered. The model can't see condition, accident history or service records,
